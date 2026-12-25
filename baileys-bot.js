@@ -830,7 +830,19 @@ if (s.names?.trainers) TRAINER_NAMES = { ...TRAINER_NAMES, ...s.names.trainers }
 }
 
 let panelStarted = false;
+let currentSock = null;
+let socketGeneration = 0;
+let startInFlight = false;
 async function start() {
+  if (startInFlight) { console.log("⏳ start() قيد التنفيذ — تجاهل طلب مكرر"); return; }
+  startInFlight = true;
+  const generation = ++socketGeneration;
+  try {
+  if (currentSock) {
+    try { currentSock.ev.removeAllListeners(); } catch (_) {}
+    try { currentSock.end(undefined); } catch (_) {}
+    currentSock = null;
+  }
   status.startedAt = Date.now();
   await applyStoreNumbers();
   await setLastStart();
@@ -910,7 +922,9 @@ async function start() {
     keepAliveIntervalMs: 30000,
   });
 
-  sock.ev.on("creds.update", saveCreds);
+  currentSock = sock;
+  const isCurrent = () => generation === socketGeneration && currentSock === sock;
+  sock.ev.on("creds.update", () => { if (isCurrent()) saveCreds(); });
 
   sock.ev.on("lid-mapping.update", ({ lid, pn }) => {
     if (lid && pn) { lidToPn.set(lid, pn); console.log(`🔗 lid ${lid} => ${pn}`); }
@@ -939,6 +953,7 @@ async function start() {
   }
 
   sock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
+    if (!isCurrent()) return;
     if (qr && !state.creds.registered) {
       const qrPath = path.join(process.cwd(), "qr.png");
       try {
@@ -1008,43 +1023,29 @@ async function start() {
       console.log(`📊 محاولة إعادة الاتصال #${reconnectAttempts} | loggedOut متتالي: ${consecutiveLoggedOut}`);
       
       if (reason === DisconnectReason.loggedOut) {
-        if (consecutiveLoggedOut >= 2) {
-          console.log("🔴 loggedOut تكرر مرتين — حذف Auth وطلب كود اقتران جديد");
-          await clearAuth();
-          status.state = "relinking";
-          consecutiveLoggedOut = 0;
-          reconnectAttempts = 0;
-        } else {
-          console.log("⚠️ واتساب أزال الجلسة — يُحتفظ بالملفات ويجرب مرة ثانية");
-          console.log(`💡 إذا تكرر مرة ثانية، يحتاج كود اقتران جديد`);
-        }
+        // لا حذف تلقائي أبدًا: الحذف فقط يدويًا من لوحة التحكم (إعادة ربط)
+        status.state = "relinking";
+        console.log(`⚠️ loggedOut (${consecutiveLoggedOut}) — الجلسة محفوظة، إعادة محاولة دون حذف`);
       } else if (reason === DisconnectReason.connectionReplaced) {
         console.log("🔁 الجلسة استُبدلت بجهاز آخر — يُحتفظ بالملفات.");
         consecutiveLoggedOut = 0;
       } else if (reason === DisconnectReason.badSession) {
         consecutiveBadSession++;
-        if (consecutiveBadSession >= 3) {
-          console.log("🔴 badSession تكرر 3 مرات — حذف Auth وطلب QR جديد");
-          await clearAuth();
-          status.state = "relinking";
-          consecutiveBadSession = 0;
-          reconnectAttempts = 0;
-        } else {
-          console.log(`⚠️ badSession (${consecutiveBadSession}/3) — يُحتفظ بالجلسة ويجرب مرة ثانية قبل الحذف`);
-        }
+        status.state = "relinking";
+        console.log(`⚠️ badSession (${consecutiveBadSession}) — الجلسة محفوظة، إعادة محاولة دون حذف`);
       }
       
       let delay;
       if (reason === DisconnectReason.connectionReplaced) {
-        delay = 10000;
+        delay = 60000;
       } else if (reason === DisconnectReason.badSession || reason === DisconnectReason.loggedOut) {
-        delay = 5000;
+        delay = Math.min(30000 * Math.pow(2, Math.max(0, reconnectAttempts - 1)), 300000);
       } else {
         delay = Math.min(5000 * Math.pow(2, reconnectAttempts - 1), MAX_RECONNECT_DELAY);
         delay += Math.random() * 2000;
       }
       
-      if (reconnectAttempts > 5) {
+      if (reconnectAttempts > 5 && reason !== DisconnectReason.connectionReplaced && reason !== DisconnectReason.badSession && reason !== DisconnectReason.loggedOut) {
         delay = Math.min(delay, 30000);
         console.log(`⚠️ كثرة الفصل — تأخير ${Math.round(delay/1000)} ثانية`);
       }
@@ -1138,6 +1139,9 @@ async function start() {
       }
     }
   });
+  } finally {
+    if (generation === socketGeneration) startInFlight = false;
+  }
 }
 
 start();

@@ -73,13 +73,28 @@ export async function useMongoAuthState() {
     const doc = await col.findOne({ _id: id });
     return doc ? decode(doc.value) : null;
   };
-  const write = async (id, value) => {
+  let writeQueue = Promise.resolve();
+  const enqueue = (fn) => {
+    const run = async () => {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try { return await fn(); }
+        catch (e) {
+          console.error(`⚠️ كتابة جلسة MongoDB فشلت (محاولة ${attempt}/3):`, e.message);
+          if (attempt === 3) throw e;
+          await new Promise((r) => setTimeout(r, attempt * 1000));
+        }
+      }
+    };
+    writeQueue = writeQueue.then(run, run);
+    return writeQueue;
+  };
+  const write = (id, value) => enqueue(async () => {
     if (value == null) {
       await col.deleteOne({ _id: id });
     } else {
       await col.updateOne({ _id: id }, { $set: { value: encode(value) } }, { upsert: true });
     }
-  };
+  });
 
   const creds = (await read("creds")) || initAuthCreds();
 
@@ -100,7 +115,7 @@ export async function useMongoAuthState() {
       }
       return data;
     },
-    set: async (data) => {
+    set: (data) => enqueue(async () => {
       const ops = [];
       for (const type of Object.keys(data)) {
         for (const id of Object.keys(data[type])) {
@@ -111,7 +126,7 @@ export async function useMongoAuthState() {
         }
       }
       if (ops.length) await col.bulkWrite(ops, { ordered: false });
-    },
+    }),
   };
 
   return {
