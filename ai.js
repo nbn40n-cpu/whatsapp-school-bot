@@ -12,8 +12,8 @@ const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 async function aiSettings() {
   const s = await getStore();
   return {
-    primary: s.ai?.primaryModel || "groq/compound",
-    fallbacks: Array.isArray(s.ai?.fallbackModels) && s.ai.fallbackModels.length ? s.ai.fallbackModels : ["qwen/qwen3.6-27b", "groq/compound-mini"],
+    primary: s.ai?.primaryModel || "openai/gpt-oss-120b",
+    fallbacks: Array.isArray(s.ai?.fallbackModels) && s.ai.fallbackModels.length ? s.ai.fallbackModels : ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
     temperature: typeof s.ai?.temperature === "number" ? s.ai.temperature : 0.5,
     maxTokens: typeof s.ai?.maxTokens === "number" ? s.ai.maxTokens : 300,
     factTemperature: 0.4,

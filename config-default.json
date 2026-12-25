@@ -5,10 +5,10 @@
                  "label":  "مساعد المدرب سمير — مخزن الإعدادات والردود"
              },
     "ai":  {
-               "primaryModel":  "groq/compound",
+               "primaryModel":  "openai/gpt-oss-120b",
                "fallbackModels":  [
-                                      "qwen/qwen3.6-27b",
-                                      "groq/compound-mini"
+                                      "openai/gpt-oss-20b",
+                                      "qwen/qwen3.8-27b"
                                   ],
                "temperature":  0.7,
                "maxTokens":  200,
