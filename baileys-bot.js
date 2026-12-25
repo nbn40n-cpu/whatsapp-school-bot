@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers, downloadMediaMessage } from "@whiskeysockets/baileys";
-import { getAIResponse, transcribeAudio, textToSpeech, ERROR_REPLY, lastSttError } from "./ai.js";
+import { getAIResponse, getAIFactReply, transcribeAudio, textToSpeech, ERROR_REPLY, lastSttError } from "./ai.js";
 import { loadStore, getStore, saveStore, updateStore } from "./store.js";
 import { bumpCounter, setLastError, setLastStart, pushEvent, trackChat } from "./stats.js";
 import { startPanel, setPaused, getControl } from "./panel/server.js";
@@ -631,12 +631,13 @@ async function routeText(sock, msg, jid, text, asVoice = false) {
   const storeReply = await findStoreReply(text, t);
   if (storeReply) {
     bumpCounter("answered").then(v => v);
-    await respond(storeReply.reply);
+    // الطالب العادي: المعلومة من السجلات بس الصياغة بالذكاء حسب رسالته، مش نص محفوظ
+    await respond(special ? storeReply.reply : await getAIFactReply(storeReply.reply, text, fam, intimate, boss, trainer, jid, sibling));
     return true;
   }
   const faq = handleFAQ(text, t, getTypeForChat(jid), jid);
   if (faq) {
-    await respond(faq);
+    await respond(special ? faq : await getAIFactReply(faq, text, fam, intimate, boss, trainer, jid, sibling));
     return true;
   }
   return false;

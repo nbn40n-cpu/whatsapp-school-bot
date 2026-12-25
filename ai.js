@@ -106,7 +106,16 @@ export async function getAIResponse(userMessage, isFamily = false, isIntimate = 
   const familyNameNote = isFamily && familyName ? `\n[الشخص اللي عم تحكي معه الآن: ${familyName}. ناديها باسمها في كل رد]\n` : "";
   const baseStyle = isOwner ? styles.owner : isBoss ? styles.boss : isTrainer ? styles.trainer : isIntimate ? styles.intimate : isSibling ? styles.sibling + (relativeNote || "") : isFamily ? styles.family : styles.student + (learnBlock || "");
   const noSchoolInfo = isFamily || isIntimate || isTrainer;
-  const system = (noSchoolInfo ? "" : schoolInfo) + familyNameNote + baseStyle + NO_THINKING;
+  const understandFirst = (isOwner || isBoss || isTrainer || isIntimate || isSibling || isFamily) ? "" : `
+[طريقة الرد - افهمي قبل ما تردي]
+قبل الرد حلّلي رسالة الطالب: شو قصده فعلًا؟ شو سؤاله أو طلبه بالضبط؟ واربطيها بسياق المحادثة السابقة. الطلاب بيكتبوا بالعامية وبأخطاء إملائية واختصارات، فافهمي المقصود مش الحرف.
+- جاوبي على سؤاله المحدد هو، مش رد عام محفوظ، وصيغي الرد بكلماتك الطبيعية كل مرة بشكل مختلف، كسكرتيرة حقيقية على واتساب.
+- إذا الرسالة فيها أكثر من طلب، جاوبي عليهم كلهم بترتيبهم.
+- إذا القصد مش واضح، اسألي سؤال توضيحي واحد محدد (شو بدك بالضبط؟ شو بقدر أساعدك؟) بدل التخمين أو التحويل لسمير.
+- لا تخترعي أسعار أو مواعيد أو معلومات مش موجودة بمعلومات المدرسة؛ إذا المعلومة مش عندك قولي إنك بتتأكدي وبرجعلك الاستاذ سمير.
+- خلي الرد قصير وطبيعي ومناسب لرسالته، بدون قوائم طويلة إلا إذا طلب تفاصيل.
+`;
+  const system = (noSchoolInfo ? "" : schoolInfo) + familyNameNote + baseStyle + understandFirst + NO_THINKING;
   const history = (chatMemory.get(chatId) || []).slice(-MEMORY_LIMIT);
   const settings = await aiSettings();
   const models = await getModels();
