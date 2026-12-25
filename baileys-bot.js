@@ -5,6 +5,7 @@ import { loadStore, getStore, saveStore, updateStore } from "./store.js";
 import { bumpCounter, setLastError, setLastStart, pushEvent, trackChat } from "./stats.js";
 import { startPanel, setPaused, getControl } from "./panel/server.js";
 import { findStoreReply } from "./router.js";
+import { useMongoAuthState, clearMongoAuthState } from "./mongo-auth.js";
 import path from "path";
 import fs from "fs";
 import QR from "qrcode";
@@ -143,6 +144,12 @@ const ERROR_REPLY_COOLDOWN = 30 * 60 * 1000;
 const authPath = path.join(process.env.DATA_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || ".", "baileys_auth");
 
 let status = { state: "starting", code: null, user: null, startedAt: Date.now() };
+async function clearAuth() {
+  try { fs.rmSync(authPath, { recursive: true, force: true }); } catch (_) {}
+  if (process.env.MONGODB_URI) {
+    try { await clearMongoAuthState(); } catch (e) { console.error("⚠️ حذف جلسة Mongo فشل:", e.message); }
+  }
+}
 let reconnectAttempts = 0;
 let consecutiveLoggedOut = 0;
 const MAX_RECONNECT_DELAY = 5 * 60 * 1000;
@@ -835,7 +842,6 @@ async function start() {
         state: status.state,
         user: status.user || "",
         paused: getControl().paused,
-        pairingCode: status.code || "",
         uptimeSeconds: Math.round((Date.now() - (status.startedAt || Date.now())) / 1000),
       }),
       onConfigChanged: async () => {
@@ -861,7 +867,7 @@ async function start() {
       if (action === "relink") {
         status.state = "relinking";
         console.log("🔁 طلب إعادة ربط واتساب من لوحة التحكم");
-        try { fs.rmSync(authPath, { recursive: true, force: true }); console.log("🗑️ تم حذف جلسة واتساب القديمة"); } catch (_) {}
+        await clearAuth(); console.log("🗑️ تم حذف جلسة واتساب القديمة");
         setTimeout(() => process.exit(0), 300);
         return { relinking: true };
       }
@@ -870,11 +876,19 @@ async function start() {
   });
   }
 
-  const { state, saveCreds } = await useMultiFileAuthState(authPath);
+  let state, saveCreds, authExists;
+  if (process.env.MONGODB_URI) {
+    const mongoAuth = await useMongoAuthState();
+    state = mongoAuth.state;
+    saveCreds = mongoAuth.saveCreds;
+    authExists = await mongoAuth.hasSession();
+    console.log(`🗄️ جلسة واتساب من MongoDB | موجودة: ${authExists ? "نعم ✅" : "لا ❌ (يحتاج ربط)"}`);
+  } else {
+    ({ state, saveCreds } = await useMultiFileAuthState(authPath));
+    authExists = fs.existsSync(authPath);
+    console.log(`📁 Auth path: ${authPath} | موجود: ${authExists ? "نعم ✅" : "لا ❌ (يحتاج ربط)"}`);
+  }
   let pairingCodeRequested = false;
-  
-  const authExists = fs.existsSync(authPath);
-  console.log(`📁 Auth path: ${authPath} | موجود: ${authExists ? "نعم ✅" : "لا ❌ (يحتاج ربط)"}`);
   
   if (!authExists) {
     status.state = "relinking";
@@ -994,7 +1008,7 @@ async function start() {
       if (reason === DisconnectReason.loggedOut) {
         if (consecutiveLoggedOut >= 2) {
           console.log("🔴 loggedOut تكرر مرتين — حذف Auth وطلب كود اقتران جديد");
-          try { fs.rmSync(authPath, { recursive: true, force: true }); } catch (_) {}
+          await clearAuth();
           status.state = "relinking";
           consecutiveLoggedOut = 0;
           reconnectAttempts = 0;
@@ -1007,7 +1021,7 @@ async function start() {
         consecutiveLoggedOut = 0;
       } else if (reason === DisconnectReason.badSession) {
         console.log("🔴 جلسة فاسدة — حذف Auth وطلب كود اقتران جديد");
-        try { fs.rmSync(authPath, { recursive: true, force: true }); } catch (_) {}
+        await clearAuth();
         status.state = "relinking";
         reconnectAttempts = 0;
       }
