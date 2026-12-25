@@ -448,6 +448,12 @@ export async function startPanel({ getBotState, onControl, onConfigChanged, onNu
   });
 
   app.get("/qr", (req, res) => {
+    // QR الربط سرّي: من يمسحه يربط جهازه برقم المدرسة.
+    const expected = process.env.QR_SECRET || "";
+    const given = String(req.query.key || "");
+    const ok = expected && given.length === expected.length &&
+      timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+    if (!ok) return res.status(403).json({ error: "ممنوع: يلزم مفتاح QR_SECRET صحيح" });
     const qrPath = path.join(process.cwd(), "qr.png");
     if (fs.existsSync(qrPath)) { res.sendFile(qrPath); } else { res.status(404).json({ error: "QR غير متاح" }); }
   });
