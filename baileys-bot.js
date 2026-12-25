@@ -152,6 +152,7 @@ async function clearAuth() {
 }
 let reconnectAttempts = 0;
 let consecutiveLoggedOut = 0;
+let consecutiveBadSession = 0;
 const MAX_RECONNECT_DELAY = 5 * 60 * 1000;
 
 function isPersonal(from) { return from && !from.endsWith("@g.us") && from !== "status@broadcast"; }
@@ -1021,10 +1022,16 @@ async function start() {
         console.log("🔁 الجلسة استُبدلت بجهاز آخر — يُحتفظ بالملفات.");
         consecutiveLoggedOut = 0;
       } else if (reason === DisconnectReason.badSession) {
-        console.log("🔴 جلسة فاسدة — حذف Auth وطلب كود اقتران جديد");
-        await clearAuth();
-        status.state = "relinking";
-        reconnectAttempts = 0;
+        consecutiveBadSession++;
+        if (consecutiveBadSession >= 3) {
+          console.log("🔴 badSession تكرر 3 مرات — حذف Auth وطلب QR جديد");
+          await clearAuth();
+          status.state = "relinking";
+          consecutiveBadSession = 0;
+          reconnectAttempts = 0;
+        } else {
+          console.log(`⚠️ badSession (${consecutiveBadSession}/3) — يُحتفظ بالجلسة ويجرب مرة ثانية قبل الحذف`);
+        }
       }
       
       let delay;
@@ -1049,6 +1056,7 @@ async function start() {
     if (connection === "open") {
       pairingCodeRequested = false;
       reconnectAttempts = 0;
+      consecutiveBadSession = 0;
       status.state = "connected";
       status.user = sock.user?.id || "";
       console.log(`\n✅ ${SCHOOL_NAME} - المساعد متصل!`);
