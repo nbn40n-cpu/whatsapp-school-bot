@@ -838,7 +838,7 @@ async function start() {
       getBotState: () => ({
         botState: getControl().paused ? "متوقف مؤقتاً" : "شغال",
         whatsapp: status.state,
-        needsLink: status.state === "starting" || status.state === "closed",
+        needsLink: ["starting","closed","relinking"].includes(status.state),
         state: status.state,
         user: status.user || "",
         paused: getControl().paused,
@@ -943,7 +943,7 @@ async function start() {
         await QR.toFile(qrPath, qr, { width: 400, margin: 2 });
         console.log(`\n📱 QR محدث في: ${qrPath}`);
       } catch (_) {}
-      if (!pairingCodeRequested) {
+      if (!pairingCodeRequested && process.env.PAIRING_CODE === "1") {
         pairingCodeRequested = true;
         const phoneNumber = fmtPhone(PHONE);
         for (let attempt = 0; attempt < 2; attempt++) {
