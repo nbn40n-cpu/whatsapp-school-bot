@@ -5,7 +5,7 @@ import { loadStore, getStore, saveStore, updateStore } from "./store.js";
 import { bumpCounter, setLastError, setLastStart, pushEvent, trackChat } from "./stats.js";
 import { startPanel, setPaused, getControl } from "./panel/server.js";
 import { findStoreReply } from "./router.js";
-import { useMongoAuthState, clearMongoAuthState } from "./mongo-auth.js";
+import { useMongoAuthState, clearMongoAuthState, acquireLease, drainSessionQueue } from "./mongo-auth.js";
 import path from "path";
 import fs from "fs";
 import QR from "qrcode";
@@ -151,11 +151,26 @@ async function clearAuth() {
   }
 }
 let reconnectAttempts = 0;
+let reconnectTimer = null;
+let lastEventAt = Date.now();
+let lastOpenAt = 0;
+const sentMessageStore = new Map();
+const msgRetryCounterCache = new Map();
+function scheduleStart(delay) {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => { reconnectTimer = null; start().catch((e) => { console.error("💥 start فشل:", e.message); scheduleStart(30000); }); }, delay);
+}
 let consecutiveLoggedOut = 0;
 let consecutiveBadSession = 0;
 const MAX_RECONNECT_DELAY = 5 * 60 * 1000;
+setInterval(() => {
+  if (status.state === "connected" && Date.now() - lastEventAt > 45 * 60 * 1000) {
+    console.error("🧟 اتصال ميت: متصل بلا أي حدث منذ 45 دقيقة — إعادة تشغيل العملية");
+    process.exit(0);
+  }
+}, 5 * 60 * 1000).unref?.();
 
-function isPersonal(from) { return from && !from.endsWith("@g.us") && from !== "status@broadcast"; }
+function isPersonal(from) { return !!from && (from.endsWith("@s.whatsapp.net") || from.endsWith("@lid")); }
 function isGreeting(text) { return GREETING_PATTERN.test(text.trim()); }
 function isThanks(text) { return THANKS_PATTERN.test(text.trim()); }
 function isGoodbye(text) { return GOODBYE_PATTERN.test(text.trim()); }
@@ -342,6 +357,7 @@ const FALLBACK_NATURAL = [
 function sanitizeReply(text) {
   let s = (text || "").trim();
   if (!s) return s;
+  BAD_REPLY_PATTERN.lastIndex = 0;
   if (BAD_REPLY_PATTERN.test(s)) {
     s = s.replace(BAD_REPLY_PATTERN, "");
     s = s.replace(/\s{2,}/g, " ").trim();
@@ -363,6 +379,7 @@ async function sendMsg(sock, to, text) {
   for (let i = 0; i < 3; i++) {
     try {
       const sent = await sock.sendMessage(to, { text: clean });
+      if (sent?.key?.id) { sentMessageStore.set(sent.key.id, { conversation: clean }); if (sentMessageStore.size > 500) sentMessageStore.delete(sentMessageStore.keys().next().value); }
       if (sent?.key?.id) mySentIds.add(sent.key.id);
       recordBotReply(to, clean);
       return;
@@ -857,6 +874,7 @@ async function start() {
         user: status.user || "",
         paused: getControl().paused,
         uptimeSeconds: Math.round((Date.now() - (status.startedAt || Date.now())) / 1000),
+        lastEventAt, lastOpenAt,
       }),
       onConfigChanged: async () => {
         await applyStoreNumbers();
@@ -881,6 +899,8 @@ async function start() {
       if (action === "relink") {
         status.state = "relinking";
         console.log("🔁 طلب إعادة ربط واتساب من لوحة التحكم");
+        if (currentSock) { try { currentSock.ev.removeAllListeners(); } catch (_) {} try { currentSock.end(undefined); } catch (_) {} currentSock = null; }
+        await drainSessionQueue();
         await clearAuth(); console.log("🗑️ تم حذف جلسة واتساب القديمة");
         setTimeout(() => process.exit(0), 300);
         return { relinking: true };
@@ -890,6 +910,14 @@ async function start() {
   });
   }
 
+  if (process.env.MONGODB_URI) {
+    while (!(await acquireLease())) {
+      console.log("🔒 نسخة أخرى شغالة على الجلسة — انتظار القفل...");
+      status.state = "starting";
+      await new Promise((r) => setTimeout(r, 15000));
+    }
+    console.log("🔒 قفل النسخة الواحدة معنا");
+  }
   let state, saveCreds, authExists;
   if (process.env.MONGODB_URI) {
     const mongoAuth = await useMongoAuthState();
@@ -909,7 +937,13 @@ async function start() {
     console.log("🔗 لا يوجد جلسة — يحتاج كود اقتران جديد");
   }
 
-  const { version } = await fetchLatestBaileysVersion();
+  let version;
+  try {
+    version = (await Promise.race([
+      fetchLatestBaileysVersion(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 10000)),
+    ])).version;
+  } catch (_) { version = undefined; console.log("⚠️ تعذر جلب إصدار واتساب — استخدام الافتراضي"); }
 
   const sock = makeWASocket({
     version,
@@ -920,11 +954,13 @@ async function start() {
     generateHighQualityLinkPreview: false,
     browser: Browsers.appropriate("Chrome"),
     keepAliveIntervalMs: 30000,
+    msgRetryCounterCache,
+    getMessage: async (key) => sentMessageStore.get(key.id) || undefined,
   });
 
   currentSock = sock;
   const isCurrent = () => generation === socketGeneration && currentSock === sock;
-  sock.ev.on("creds.update", () => { if (isCurrent()) saveCreds(); });
+  sock.ev.on("creds.update", () => { if (isCurrent()) Promise.resolve(saveCreds()).catch((e) => console.error("⚠️ حفظ الجلسة فشل:", e.message)); });
 
   sock.ev.on("lid-mapping.update", ({ lid, pn }) => {
     if (lid && pn) { lidToPn.set(lid, pn); console.log(`🔗 lid ${lid} => ${pn}`); }
@@ -1025,14 +1061,20 @@ async function start() {
       if (reason === DisconnectReason.loggedOut) {
         // لا حذف تلقائي أبدًا: الحذف فقط يدويًا من لوحة التحكم (إعادة ربط)
         status.state = "relinking";
-        console.log(`⚠️ loggedOut (${consecutiveLoggedOut}) — الجلسة محفوظة، إعادة محاولة دون حذف`);
+        if (consecutiveLoggedOut >= 5) {
+          console.log("🔴 loggedOut تكرر 5 مرات — حذف الجلسة لتوليد QR حقيقي");
+          await clearAuth(); consecutiveLoggedOut = 0;
+        } else console.log(`⚠️ loggedOut (${consecutiveLoggedOut}) — الجلسة محفوظة، إعادة محاولة دون حذف`);
       } else if (reason === DisconnectReason.connectionReplaced) {
         console.log("🔁 الجلسة استُبدلت بجهاز آخر — يُحتفظ بالملفات.");
         consecutiveLoggedOut = 0;
       } else if (reason === DisconnectReason.badSession) {
         consecutiveBadSession++;
         status.state = "relinking";
-        console.log(`⚠️ badSession (${consecutiveBadSession}) — الجلسة محفوظة، إعادة محاولة دون حذف`);
+        if (consecutiveBadSession >= 5) {
+          console.log("🔴 badSession تكرر 5 مرات — حذف الجلسة لتوليد QR حقيقي");
+          await clearAuth(); consecutiveBadSession = 0;
+        } else console.log(`⚠️ badSession (${consecutiveBadSession}) — الجلسة محفوظة، إعادة محاولة دون حذف`);
       }
       
       let delay;
@@ -1051,10 +1093,12 @@ async function start() {
       }
       
       console.log(`🔄 إعادة الاتصال خلال ${Math.round(delay/1000)} ثانية...`);
-      setTimeout(start, delay);
+      scheduleStart(delay);
     }
 
     if (connection === "open") {
+      lastEventAt = Date.now(); lastOpenAt = Date.now();
+      try { fs.rmSync(path.join(process.cwd(), "qr.png"), { force: true }); } catch (_) {}
       pairingCodeRequested = false;
       reconnectAttempts = 0;
       consecutiveBadSession = 0;
@@ -1067,15 +1111,21 @@ async function start() {
   });
 
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
-    if (type !== "notify") return;
+    if (!isCurrent()) return;
+    lastEventAt = Date.now();
+    if (type !== "notify" && type !== "append") return;
     for (const m of messages) {
+      if (type === "append") {
+        const ts = Number(m.messageTimestamp || 0) * 1000;
+        if (ts && Date.now() - ts > 10 * 60 * 1000) continue;
+      }
       const jid = m.key?.remoteJid;
       if (!jid) continue;
       if (!isPersonal(jid)) continue;
 
       if (m.key?.fromMe) {
-        ownerActive.set(jid, Date.now());
         const sid = m.key?.id || "";
+        if (!mySentIds.has(sid)) ownerActive.set(jid, Date.now());
         if (sid && !mySentIds.has(sid) && !seen.has("own_" + sid)) {
           seen.add("own_" + sid);
           const otext = extractText(m);
@@ -1144,7 +1194,7 @@ async function start() {
   }
 }
 
-start();
+start().catch((e) => { console.error("💥 start فشل:", e.message); scheduleStart(30000); });
 
 process.on("uncaughtException", (e) => console.error("💥", e.message));
 process.on("unhandledRejection", (e) => console.error("💥", e.message));
