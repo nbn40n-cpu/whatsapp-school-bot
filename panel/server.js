@@ -462,8 +462,10 @@ export async function startPanel({ getBotState, onControl, onConfigChanged, onNu
   app.get("/panel/", (req, res) => res.redirect("/panel"));
 
   app.get(["/", "/status", "/health"], (req, res) => {
+    const state = getBotState();
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify(getBotState()));
+    res.statusCode = state.state === "connected" ? 200 : 503;
+    res.end(JSON.stringify(state));
   });
 
   app.get("/ping", (req, res) => {
